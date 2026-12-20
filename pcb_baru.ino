@@ -3,6 +3,8 @@
 // ================================================================
 // Sensor : DHT22, MQ-135, LDR
 // Output : 2x Relay (Lampu & Pompa Minum)
+// Logika relay: ACTIVE-HIGH (HIGH = ON, LOW = OFF)
+// Kalau suatu saat kebalik lagi, cukup tukar RELAY_ON dan RELAY_OFF.
 // ================================================================
 
 #include <BLEDevice.h>
@@ -15,13 +17,17 @@
 #include <DHT.h>
 
 // --- KONFIGURASI PIN ---
-#define RESET_BTN          0 
-#define LED_PIN            2 
-#define DHT_PIN            4 
+#define RESET_BTN          0
+#define LED_PIN            2
+#define DHT_PIN            4
 #define LDR_PIN            16
 #define RELAY_LAMP         17  // Relay 1 — Lampu
 #define RELAY_POMPA_MINUM  5   // Relay 2 — Pompa Air
 #define MQ135_PIN          34
+
+// --- LOGIKA RELAY (satu tempat untuk semua relay) ---
+#define RELAY_ON   HIGH
+#define RELAY_OFF  LOW
 
 // --- KONFIGURASI SENSOR & MQTT ---
 #define DHT_TYPE DHT22
@@ -63,7 +69,7 @@ void setupTopics() {
   String id = getDeviceID();
   TOPIC_DATA    = "devices/" + id + "/data";
   TOPIC_CONTROL = "devices/" + id + "/control";
-  
+
   Serial.println("\n=== CEK ALAMAT INI BRO! ===");
   Serial.println("Topic Control : " + TOPIC_CONTROL);
   Serial.println("Pastikan MAC ini SAMA PERSIS dengan yang di Database Web Admin!");
@@ -96,31 +102,32 @@ String createSensorPayload() {
 
 void controlAutoLamp() {
   if (modeLampuOtomatis) {
-    digitalWrite(RELAY_LAMP, digitalRead(LDR_PIN) == HIGH ? LOW : HIGH);
+    // LDR HIGH = gelap -> lampu ON
+    digitalWrite(RELAY_LAMP, digitalRead(LDR_PIN) == HIGH ? RELAY_ON : RELAY_OFF);
   }
 }
 
 // --- CALLBACK MQTT (KONTROL RELAY) ---
 void callback(char* topic, byte* payload, unsigned int length) {
   if (String(topic) != TOPIC_CONTROL) return;
-  
+
   StaticJsonDocument<200> doc;
   if (deserializeJson(doc, payload, length)) {
     Serial.println("❌ Gagal parsing JSON Control");
     return;
   }
-  
+
   String component = doc["component"];
   bool turnOn = doc["state"].is<bool>() ? doc["state"].as<bool>() : (doc["state"] == "ON" || doc["state"] == "true");
-  
+
   Serial.printf("📩 Kontrol Masuk: %s = %s\n", component.c_str(), turnOn ? "ON" : "OFF");
-  
+
   // CUMA HANDLE LAMPU DAN POMPA
   if (component == "lampu") {
-    modeLampuOtomatis = false; 
-    digitalWrite(RELAY_LAMP, turnOn ? LOW : HIGH);
+    modeLampuOtomatis = false;
+    digitalWrite(RELAY_LAMP, turnOn ? RELAY_ON : RELAY_OFF);
   } else if (component == "pompa") {
-    digitalWrite(RELAY_POMPA_MINUM, turnOn ? LOW : HIGH);
+    digitalWrite(RELAY_POMPA_MINUM, turnOn ? RELAY_ON : RELAY_OFF);
   } else {
     Serial.println("⚠️ Perintah diabaikan. Hardware cuma punya lampu & pompa.");
   }
@@ -145,7 +152,7 @@ void setupWiFi() {
   String ssid = preferences.getString("ssid", "");
   String pass = preferences.getString("pass", "");
   preferences.end();
-  
+
   if (ssid != "") {
     WiFi.begin(ssid.c_str(), pass.c_str());
     int retry = 0;
@@ -209,18 +216,19 @@ void handleFactoryReset() {
 void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
-  
+
   pinMode(RESET_BTN, INPUT_PULLUP); pinMode(LED_PIN, OUTPUT);
   pinMode(LDR_PIN, INPUT); pinMode(MQ135_PIN, INPUT);
   pinMode(RELAY_LAMP, OUTPUT); pinMode(RELAY_POMPA_MINUM, OUTPUT);
-  
-  digitalWrite(RELAY_LAMP, HIGH); digitalWrite(RELAY_POMPA_MINUM, HIGH);
-  
+
+  // Kondisi awal: kedua relay OFF
+  digitalWrite(RELAY_LAMP, RELAY_OFF);
+  digitalWrite(RELAY_POMPA_MINUM, RELAY_OFF);
+
   dht.begin();
   setupWiFi();
   setupTopics();
-  
-  
+
   if (wifiConnected) { client.setServer(MQTT_BROKER, MQTT_PORT); client.setCallback(callback); }
   else { setupBLE(); }
 }
@@ -231,7 +239,7 @@ void loop() {
     reconnectWiFi();
     if (!client.connected()) reconnectMQTT();
     client.loop();
-    
+
     unsigned long now = millis();
     if (now - lastLdrCheck > INTERVAL_BACA_LDR) { lastLdrCheck = now; controlAutoLamp(); }
     if (now - lastSensorPublish > INTERVAL_KIRIM_SENSOR) {
