@@ -5,6 +5,7 @@
 > **Tanggal:** 27 Mei 2026
 > **Perangkat:** ESP32 DevKit V1
 > **Firmware:** `pcb_baru.ino` (Versi LITE — 2 Relay)
+> **Diperbarui:** 2026-12-20 — broker `43.156.78.33`, relay Active HIGH, QoS 0
 
 ---
 
@@ -98,22 +99,22 @@ Blackbox testing dilakukan dengan menguji **input dan output yang terlihat dari 
 
 ```bash
 # Publish data sensor (simulasi ESP32)
-mosquitto_pub -h 43.153.201.137 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
+mosquitto_pub -h 43.156.78.33 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
   -t "devices/AABBCCDDEEFF/data" \
   -m '{"temperature":28.5,"humidity":72.0,"ammonia":15.0,"light_level":1}'
 
 # Nyalakan lampu
-mosquitto_pub -h 43.153.201.137 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
+mosquitto_pub -h 43.156.78.33 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
   -t "devices/AABBCCDDEEFF/control" \
   -m '{"component":"lampu","state":"ON"}'
 
 # Nyalakan pompa (boolean)
-mosquitto_pub -h 43.153.201.137 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
+mosquitto_pub -h 43.156.78.33 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
   -t "devices/AABBCCDDEEFF/control" \
   -m '{"component":"pompa","state":true}'
 
 # Monitor semua topic (untuk verifikasi)
-mosquitto_sub -h 43.153.201.137 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
+mosquitto_sub -h 43.156.78.33 -p 1883 -u "device_user" -P "pkl_pcb_iot_bagus_2026" \
   -t "devices/#" -v
 ```
 

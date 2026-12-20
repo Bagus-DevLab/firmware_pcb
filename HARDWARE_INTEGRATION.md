@@ -1,7 +1,8 @@
 # Dokumentasi Integrasi Hardware ESP32 — Smart Chicken Box (PCB)
 
-> **Versi:** 1.0.0
-> **Terakhir Diperbarui:** 2026-04-27
+> **Versi:** 1.1.0
+> **Terakhir Diperbarui:** 2026-12-20
+> **Firmware:** `pcb_baru.ino` — LITE 2 Relay (Active HIGH)
 > **Target Pembaca:** Hardware engineer / embedded developer / AI agent hardware
 > **Bahasa:** Bahasa Indonesia
 > **Mikrokontroler:** ESP32 (DevKit V1 atau setara)
@@ -21,7 +22,7 @@ Dokumen ini adalah **panduan lengkap** untuk mengintegrasikan mikrokontroler ESP
 7. [Kalibrasi Sensor](#7-kalibrasi-sensor)
 8. [BLE Provisioning (Setup WiFi)](#8-ble-provisioning-setup-wifi)
 9. [Troubleshooting](#9-troubleshooting)
-10. [Contoh Kode ESP32 Lengkap](#10-contoh-kode-esp32-lengkap)
+10. [Kode Firmware Aktual](#10-kode-firmware-aktual)
 11. [Testing & Validasi](#11-testing--validasi)
 12. [Rekomendasi Pengembangan Lanjutan](#12-rekomendasi-pengembangan-lanjutan)
 
@@ -37,15 +38,15 @@ Dokumen ini adalah **panduan lengkap** untuk mengintegrasikan mikrokontroler ESP
 
   +------------------+                    +------------------+
   | DHT22  (Suhu/RH) |--+                | MQTT Worker      |
-  | MQ-135 (Amonia)  |  |   MQTT QoS 1   | (Python)         |
+  | MQ-135 (Amonia)  |  |   MQTT (QoS 0) | (Python)         |
   | LDR    (Cahaya)  |  +--------------->| - Validasi data  |
   +------------------+  |  Publish:       | - Simpan ke DB   |
                          |  devices/      | - Cek alert      |
   +------------------+  |  {MAC}/data    | - Kirim FCM push |
   | Relay 1 (Lampu)  |  |                +--------+---------+
   | Relay 2 (Pompa)  |<-+                         |
-  | Relay 3 (Kipas)  |  |   MQTT QoS 1            v
-  | Relay 4 (Exhaust)|  +<---------------+------------------+
+  +------------------+  |      MQTT (QoS 0)       v
+                        +<---------------+------------------+
   +------------------+     Subscribe:     | PostgreSQL 15    |
                            devices/       | - sensor_logs    |
                            {MAC}/control  | - devices        |
@@ -63,7 +64,7 @@ Dokumen ini adalah **panduan lengkap** untuk mengintegrasikan mikrokontroler ESP
 ### Alur Data Sensor (ESP32 → Database)
 
 1. ESP32 membaca sensor (DHT22, MQ-135, LDR) setiap **30 detik**.
-2. ESP32 publish JSON payload ke topic `devices/{MAC}/data` via MQTT (QoS 1).
+2. ESP32 publish JSON payload ke topic `devices/{MAC}/data` via MQTT (QoS 0 — default `PubSubClient`).
 3. MQTT Broker (Mosquitto) meneruskan pesan ke **MQTT Worker**.
 4. MQTT Worker memvalidasi payload (format JSON, range sensor, MAC address).
 5. Jika valid, data disimpan ke tabel `sensor_logs` di PostgreSQL.
@@ -116,19 +117,22 @@ Dokumen ini adalah **panduan lengkap** untuk mengintegrasikan mikrokontroler ESP
 | Gas Amonia | **MQ-135** | 34 | Analog (ADC) | Deteksi kadar gas amonia (ppm) | Tidak perlu library (analogRead) |
 | Cahaya | **LDR** (Light Dependent Resistor) | 16 | Digital | Deteksi siang/malam + monitoring | Tidak perlu library (digitalRead) |
 
-### Aktuator Output (4 Relay — Active LOW)
+### Aktuator Output (2 Relay — Active HIGH)
 
 | Relay | Variabel | GPIO | Component Backend | Fungsi Hardware | Mode |
 |:-----:|----------|:----:|-------------------|-----------------|------|
 | 1 | `RELAY_LAMP` | 17 | `"lampu"` | Lampu kandang | **Otomatis** (LDR) + manual override |
 | 2 | `RELAY_POMPA_MINUM` | 5 | `"pompa"` | Pompa air minum | Manual (dari Flutter/backend) |
-| 3 | `RELAY_POMPA_SIRAM` | 18 | `"kipas"` | Pompa siram / kipas | Manual (dari Flutter/backend) |
-| 4 | `RELAY_EXHAUST` | 19 | `"exhaust_fan"` | Kipas exhaust (buang amonia) | Manual (dari Flutter/backend) |
 
-> **Catatan Active LOW:** Relay module yang umum digunakan adalah **active LOW**. Artinya:
-> - `digitalWrite(pin, LOW)` = Relay **NYALA** (ON)
-> - `digitalWrite(pin, HIGH)` = Relay **MATI** (OFF)
-> - Saat boot, semua relay di-set `HIGH` (mati) untuk mencegah aktuator menyala tidak terkendali.
+> **Catatan Active HIGH (firmware LITE):** Board relay pada PCB ini aktif **HIGH**:
+> - `digitalWrite(pin, HIGH)` = Relay **NYALA** (ON)
+> - `digitalWrite(pin, LOW)` = Relay **MATI** (OFF)
+> - Saat boot, kedua relay di-set `LOW` (mati) untuk mencegah aktuator menyala tidak terkendali.
+> - Jika modul relay diganti tipe active LOW, cukup tukar `RELAY_ON` dan `RELAY_OFF` di `pcb_baru.ino`.
+>
+> Versi firmware sebelumnya mendukung 4 relay. Versi LITE saat ini hanya 2 relay
+> (lampu & pompa minum); komponen `kipas`, `exhaust_fan`, dan `pakan_otomatis`
+> tetap ada di schema backend tetapi **diabaikan** firmware.
 
 ### Komponen Pendukung
 
@@ -152,8 +156,8 @@ ESP32 DevKit V1
    D16  | (LDR)   | D27
    D17  | (RELAY1)| D26
     D5  | (RELAY2)| D25
-   D18  | (RELAY3)| D33
-   D19  | (RELAY4)| D32
+   D18  |         | D33
+   D19  |         | D32
    D21  |         | D35
     RX  |         | D34  (MQ-135)
     TX  |         | VN
@@ -164,10 +168,8 @@ Pin yang digunakan:
   GPIO  2 = LED Status (OUTPUT)
   GPIO  4 = DHT22 Data (INPUT)
   GPIO 16 = LDR Sensor (INPUT)
-  GPIO 17 = Relay 1 - Lampu (OUTPUT, Active LOW)
-  GPIO  5 = Relay 2 - Pompa Minum (OUTPUT, Active LOW)
-  GPIO 18 = Relay 3 - Pompa Siram (OUTPUT, Active LOW)
-  GPIO 19 = Relay 4 - Exhaust Fan (OUTPUT, Active LOW)
+  GPIO 17 = Relay 1 - Lampu (OUTPUT, Active HIGH)
+  GPIO  5 = Relay 2 - Pompa Minum (OUTPUT, Active HIGH)
   GPIO 34 = MQ-135 Analog (INPUT, ADC1_CH6)
 ```
 
@@ -212,7 +214,7 @@ Buka **Tools → Manage Libraries**, install:
 ESP32 perlu tahu alamat MQTT broker. Konfigurasi ini di-hardcode di kode:
 
 ```cpp
-const char* MQTT_BROKER = "43.153.201.137";  // IP publik VPS
+const char* MQTT_BROKER = "43.156.78.33";  // IP publik VPS
 const int   MQTT_PORT   = 1883;
 const char* MQTT_USER   = "device_user";
 const char* MQTT_PASS   = "pkl_pcb_iot_bagus_2026";
@@ -227,7 +229,7 @@ WiFi **TIDAK** di-hardcode. Konfigurasi dilakukan via **BLE Provisioning** dari 
 
 1. Upload kode ke ESP32.
 2. ESP32 boot → cek apakah ada konfigurasi WiFi tersimpan di NVS.
-3. Jika **tidak ada** → masuk mode BLE (LED mati, BLE advertising aktif).
+3. Jika **tidak ada** → masuk mode BLE (BLE advertising aktif).
 4. Buka Flutter app → scan BLE → pilih device → kirim SSID & password.
 5. ESP32 simpan ke NVS → restart → connect WiFi.
 
@@ -292,13 +294,13 @@ curl -X POST "{{BASE_URL}}/api/devices/claim" \
 
 | Parameter | Nilai | Keterangan |
 |-----------|-------|------------|
-| **Broker** | `43.153.201.137` (atau domain Anda) | IP publik VPS yang menjalankan Mosquitto |
+| **Broker** | `43.156.78.33` (atau domain Anda) | IP publik VPS yang menjalankan Mosquitto |
 | **Port** | `1883` | Port default MQTT (tanpa TLS) |
 | **Username** | `device_user` | Kredensial autentikasi broker |
 | **Password** | `pkl_pcb_iot_bagus_2026` | Kredensial autentikasi broker |
 | **Client ID** | `ESP32-{MAC_TANPA_COLON}` | Unik per device, contoh: `ESP32-AABBCCDDEEFF` |
 | **Keep Alive** | 60 detik | Interval ping ke broker agar koneksi tidak timeout |
-| **QoS** | 1 (at least once) | Pesan dijamin terkirim minimal 1 kali |
+| **QoS** | 0 (at most once) | Default `PubSubClient`; tidak ada retry otomatis |
 
 ### 4.2 Struktur Topic
 
@@ -425,8 +427,8 @@ float hum  = dht.readHumidity();
 
 doc["temperature"] = isnan(suhu) ? 0.0 : suhu;
 doc["humidity"]    = isnan(hum)  ? 0.0 : hum;
-doc["ammonia"]     = isnan(ammonia) ? 0.0 : ammonia;
-doc["light_level"] = digitalRead(LDR_PIN);
+doc["ammonia"]     = ammonia;                              // sudah dibatasi 0-500
+doc["light_level"] = digitalRead(LDR_PIN) == HIGH ? 0 : 1; // HIGH = gelap = 0
 ```
 
 > **Catatan:** Nilai 0 masih dalam range valid (-40 sampai 80 untuk suhu), jadi backend akan menerimanya. Namun, ini bisa menyebabkan **false alert** jika threshold minimum suhu > 0. Pertimbangkan untuk menambahkan flag `"sensor_error": true` di payload jika ingin membedakan data real vs error (memerlukan perubahan backend).
@@ -475,7 +477,7 @@ ESP32 menerima perintah kontrol dari backend via topic `devices/{MAC}/control`:
 
 | Field | Tipe | Nilai Valid | Keterangan |
 |-------|------|------------|------------|
-| `component` | string | `"lampu"`, `"pompa"`, `"kipas"`, `"exhaust_fan"`, `"pakan_otomatis"` | Komponen yang dikontrol |
+| `component` | string | `"lampu"`, `"pompa"` (dikenali firmware LITE). `"kipas"`, `"exhaust_fan"`, `"pakan_otomatis"` diabaikan. | Komponen yang dikontrol |
 | `state` | string atau boolean | `"ON"`, `"OFF"`, `true`, `false` | Status yang diinginkan |
 
 > **Catatan `state`:** Backend mengirim `"ON"` / `"OFF"` (string). Namun, Flutter app mungkin mengirim `true` / `false` (boolean). Kode ESP32 harus handle **kedua format**.
@@ -484,13 +486,12 @@ ESP32 menerima perintah kontrol dari backend via topic `devices/{MAC}/control`:
 
 | Component | Relay | GPIO | Fungsi Hardware | Aksi ON | Aksi OFF |
 |-----------|:-----:|:----:|-----------------|---------|----------|
-| `"lampu"` | 1 | 17 | Lampu kandang | `digitalWrite(17, LOW)` | `digitalWrite(17, HIGH)` |
-| `"pompa"` | 2 | 5 | Pompa air minum | `digitalWrite(5, LOW)` | `digitalWrite(5, HIGH)` |
-| `"kipas"` | 3 | 18 | Pompa siram / kipas | `digitalWrite(18, LOW)` | `digitalWrite(18, HIGH)` |
-| `"exhaust_fan"` | 4 | 19 | Kipas exhaust | `digitalWrite(19, LOW)` | `digitalWrite(19, HIGH)` |
-| `"pakan_otomatis"` | — | — | (Tidak ada hardware) | **Diabaikan** | **Diabaikan** |
+| `"lampu"` | 1 | 17 | Lampu kandang | `digitalWrite(17, HIGH)` | `digitalWrite(17, LOW)` |
+| `"pompa"` | 2 | 5 | Pompa air minum | `digitalWrite(5, HIGH)` | `digitalWrite(5, LOW)` |
 
-> **Catatan `pakan_otomatis`:** Component ini masih ada di schema backend untuk backward compatibility, tapi ESP32 **mengabaikan** perintah ini karena tidak ada hardware servo/load cell.
+> **Catatan:** Firmware LITE hanya punya 2 relay. Perintah untuk `"kipas"`,
+> `"exhaust_fan"`, dan `"pakan_otomatis"` **diabaikan** dan dicatat di Serial
+> Monitor (`"Perintah diabaikan. Hardware cuma punya lampu & pompa."`).
 
 ### 6.4 Mode Lampu: Otomatis vs Manual
 
@@ -498,8 +499,8 @@ Relay lampu memiliki **2 mode operasi**:
 
 **Mode Otomatis (default saat boot):**
 - LDR membaca kondisi cahaya setiap 2 detik.
-- Jika gelap (`LDR == HIGH`) → lampu nyala (`RELAY_LAMP = LOW`).
-- Jika terang (`LDR == LOW`) → lampu mati (`RELAY_LAMP = HIGH`).
+- Jika gelap (`LDR == HIGH`) → lampu nyala (`RELAY_LAMP = HIGH`).
+- Jika terang (`LDR == LOW`) → lampu mati (`RELAY_LAMP = LOW`).
 
 **Mode Manual (setelah terima control command):**
 - Saat ESP32 menerima control command `"lampu"`, mode otomatis **dinonaktifkan**.
@@ -529,7 +530,7 @@ bool modeLampuOtomatis = true;  // Default: otomatis
 void handleControl(String component, bool turnOn) {
   if (component == "lampu") {
     modeLampuOtomatis = false;  // Disable otomatis
-    digitalWrite(RELAY_LAMP, turnOn ? LOW : HIGH);
+    digitalWrite(RELAY_LAMP, turnOn ? RELAY_ON : RELAY_OFF);
   }
   // ... relay lain ...
 }
@@ -537,7 +538,7 @@ void handleControl(String component, bool turnOn) {
 void loop() {
   // Otomatis lampu hanya jalan jika mode otomatis aktif
   if (modeLampuOtomatis) {
-    digitalWrite(RELAY_LAMP, digitalRead(LDR_PIN) == HIGH ? LOW : HIGH);
+    digitalWrite(RELAY_LAMP, digitalRead(LDR_PIN) == HIGH ? RELAY_ON : RELAY_OFF);
   }
 }
 ```
@@ -567,21 +568,17 @@ void callback(char* topic, byte* payload, unsigned int length) {
     turnOn = (state == "ON" || state == "true");
   }
 
-  // Mapping component ke relay
+  // Mapping component ke relay (firmware LITE: hanya lampu & pompa)
   if (component == "lampu") {
     modeLampuOtomatis = false;
-    digitalWrite(RELAY_LAMP, turnOn ? LOW : HIGH);
+    digitalWrite(RELAY_LAMP, turnOn ? RELAY_ON : RELAY_OFF);
   }
   else if (component == "pompa") {
-    digitalWrite(RELAY_POMPA_MINUM, turnOn ? LOW : HIGH);
+    digitalWrite(RELAY_POMPA_MINUM, turnOn ? RELAY_ON : RELAY_OFF);
   }
-  else if (component == "kipas") {
-    digitalWrite(RELAY_POMPA_SIRAM, turnOn ? LOW : HIGH);
+  else {
+    Serial.println("Perintah diabaikan. Hardware cuma punya lampu & pompa.");
   }
-  else if (component == "exhaust_fan") {
-    digitalWrite(RELAY_EXHAUST, turnOn ? LOW : HIGH);
-  }
-  // "pakan_otomatis" diabaikan (tidak ada hardware)
 
   Serial.printf("Kontrol: %s = %s\n", component.c_str(), turnOn ? "ON" : "OFF");
 }
@@ -741,9 +738,10 @@ Cek NVS: ada konfigurasi WiFi?
     +-- Tidak --> Mode BLE (pertama kali)
 ```
 
-**Indikator LED:**
-- LED **menyala** = WiFi terhubung (mode normal)
-- LED **mati** = Mode BLE aktif (menunggu konfigurasi)
+**Indikator status:**
+- Firmware LITE **belum** mengendalikan LED (GPIO 2 hanya di-set sebagai output).
+- Status koneksi dipantau lewat Serial Monitor 115200 baud atau nama BLE
+  `Kandang Ayam <MAC>` yang masih advertising (berarti masih mode BLE).
 
 ### 8.3 BLE Service & Characteristic
 
@@ -828,7 +826,7 @@ if (digitalRead(RESET_BTN) == LOW) {
 | MQTT connect gagal (`rc=-2` atau `rc=5`) | Broker unreachable atau credentials salah | 1. Ping broker dari jaringan ESP32<br>2. Cek `MQTT_BROKER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`<br>3. Cek firewall VPS (port 1883 harus terbuka) |
 | WiFi connect gagal (timeout) | SSID/password salah atau signal lemah | 1. Factory reset (tahan tombol 3 detik)<br>2. Kirim ulang konfigurasi WiFi via BLE<br>3. Pastikan ESP32 dalam jangkauan WiFi |
 | BLE tidak muncul di scan Flutter | ESP32 sudah terhubung WiFi (BLE hanya aktif jika WiFi gagal) | 1. Factory reset untuk masuk mode BLE<br>2. Atau matikan WiFi router agar ESP32 gagal connect |
-| Relay tidak merespons control command | Wiring salah atau relay module rusak | 1. Test relay manual: `digitalWrite(pin, LOW)` di Serial Monitor<br>2. Cek wiring: VCC, GND, IN<br>3. Cek apakah relay active LOW atau HIGH |
+| Relay tidak merespons control command | Wiring salah, polaritas terbalik, atau relay module rusak | 1. Test relay manual: `digitalWrite(pin, HIGH)` (board LITE = active HIGH)<br>2. Cek wiring: VCC, GND, IN<br>3. Jika modul active LOW, tukar `RELAY_ON`/`RELAY_OFF` |
 | Pembacaan MQ-135 selalu 0 ppm | Sensor belum preheat atau R0 belum dikalibrasi | 1. Nyalakan sensor 24-48 jam (burn-in)<br>2. Kalibrasi R0 di udara bersih (lihat Bagian 7.2) |
 | Pembacaan DHT22 return `NaN` | Kabel data lepas atau sensor rusak | 1. Cek wiring: VCC (3.3V), GND, DATA (GPIO 4)<br>2. Tambahkan resistor pull-up 10K antara VCC dan DATA<br>3. Ganti sensor jika tetap NaN |
 | ESP32 restart terus-menerus (boot loop) | Power supply tidak cukup atau kode crash | 1. Gunakan power supply 5V 2A (bukan USB laptop)<br>2. Cek Serial Monitor untuk error message<br>3. Cek apakah ada `delay()` terlalu lama di callback |
@@ -865,411 +863,35 @@ WARNING - ALERT untuk Kandang Utara: Suhu Terlalu Panas! Kadar Amonia Berbahaya!
 
 ---
 
-## 10. Contoh Kode ESP32 Lengkap
+## 10. Kode Firmware Aktual
 
-Kode di bawah ini adalah **implementasi lengkap** yang siap di-upload ke ESP32. Mendukung switch antara DHT22 dan DHT11 dengan mengubah satu baris `#define`.
+Firmware yang dipakai saat ini ada di [`pcb_baru.ino`](pcb_baru.ino) — satu file,
+siap upload, dan menjadi **sumber kebenaran** untuk pin, topik MQTT, dan logika
+relay. Dokumen ini tidak lagi menyalin seluruh kode agar tidak ada dua versi yang
+berbeda.
 
-```cpp
-// ================================================================
-// Smart Chicken Box (PCB) — Firmware ESP32
-// ================================================================
-// Versi  : 2.0.0 (Refactored)
-// Sensor : DHT22/DHT11, MQ-135, LDR
-// Output : 4x Relay (Active LOW)
-// Koneksi: WiFi + MQTT (BLE provisioning untuk setup WiFi)
-// ================================================================
+Bagian penting saat membaca kode:
 
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEServer.h>
-#include <WiFi.h>
-#include <Preferences.h>
-#include <ArduinoJson.h>
-#include <PubSubClient.h>
-#include <DHT.h>
-
-// ================================================================
-// 1. KONFIGURASI PIN GPIO
-// ================================================================
-#define RESET_BTN          0    // Tombol factory reset (tahan 3 detik)
-#define LED_PIN            2    // LED status (built-in)
-#define DHT_PIN            4    // Sensor suhu & humidity
-#define LDR_PIN            16   // Sensor cahaya (digital)
-#define RELAY_LAMP         17   // Relay 1 — Lampu kandang
-#define RELAY_POMPA_MINUM  5    // Relay 2 — Pompa air minum
-#define RELAY_POMPA_SIRAM  18   // Relay 3 — Pompa siram / kipas
-#define RELAY_EXHAUST      19   // Relay 4 — Kipas exhaust
-#define MQ135_PIN          34   // Sensor amonia (ADC, input-only)
-
-// ================================================================
-// 2. KONFIGURASI SENSOR
-// ================================================================
-// ===== PILIH SENSOR SUHU (uncomment salah satu) =====
-#define DHT_TYPE DHT22       // Akurasi tinggi: +/- 0.5C, range -40 s/d 80C
-// #define DHT_TYPE DHT11    // Akurasi rendah: +/- 2C, range 0 s/d 50C
-// =====================================================
-
-DHT dht(DHT_PIN, DHT_TYPE);
-
-// Kalibrasi MQ-135 (jalankan kalibrasi di udara bersih, lihat dokumentasi)
-float R0 = 5.27;
-
-// ================================================================
-// 3. KONFIGURASI MQTT
-// ================================================================
-const char* MQTT_BROKER = "43.153.201.137";  // IP publik VPS
-const int   MQTT_PORT   = 1883;
-const char* MQTT_USER   = "device_user";
-const char* MQTT_PASS   = "pkl_pcb_iot_bagus_2026";
-
-// ================================================================
-// 4. KONFIGURASI BLE
-// ================================================================
-#define DEVICE_NAME_PREFIX  "Kandang Ayam "
-#define SERVICE_UUID        "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
-#define CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
-
-// ================================================================
-// 5. KONFIGURASI TIMING
-// ================================================================
-const long INTERVAL_BACA_LDR     = 2000;   // Cek LDR setiap 2 detik
-const long INTERVAL_KIRIM_SENSOR = 30000;  // Publish sensor setiap 30 detik
-
-// ================================================================
-// 6. VARIABEL GLOBAL
-// ================================================================
-String TOPIC_DATA;
-String TOPIC_CONTROL;
-
-Preferences preferences;
-WiFiClient espClient;
-PubSubClient client(espClient);
-
-bool deviceConnected = false;
-bool wifiConnected = false;
-bool modeLampuOtomatis = true;
-
-unsigned long lastLdrCheck = 0;
-unsigned long lastSensorPublish = 0;
-
-// ================================================================
-// 7. FUNGSI BANTUAN
-// ================================================================
-
-// Mendapatkan MAC address tanpa colon (untuk topic MQTT)
-String getDeviceID() {
-  String mac = WiFi.macAddress();
-  mac.replace(":", "");
-  return mac;
-}
-
-// Setup topic MQTT berdasarkan MAC address
-void setupTopics() {
-  String id = getDeviceID();
-  TOPIC_DATA    = "devices/" + id + "/data";
-  TOPIC_CONTROL = "devices/" + id + "/control";
-  Serial.println("Topic Publish : " + TOPIC_DATA);
-  Serial.println("Topic Control : " + TOPIC_CONTROL);
-}
-
-// ================================================================
-// 8. BACA SENSOR
-// ================================================================
-
-// Baca semua sensor dan return sebagai JSON string
-String bacaSensor() {
-  // --- DHT22 / DHT11 ---
-  float suhu = dht.readTemperature();
-  float hum  = dht.readHumidity();
-
-  // --- MQ-135 (Amonia) ---
-  int mq_adc = analogRead(MQ135_PIN);
-  float voltage = mq_adc * (3.3 / 4095.0);
-  float ammonia = 0;
-  if (voltage > 0.1 && R0 > 0) {
-    float rs = 10.0 * ((3.3 - voltage) / voltage);
-    ammonia = 102.2 * pow(rs / R0, -2.473);
-    if (ammonia > 500.0) ammonia = 500.0;
-    if (ammonia < 0.0) ammonia = 0.0;
-  }
-
-  // --- LDR (Cahaya) ---
-  int lightLevel = digitalRead(LDR_PIN) == HIGH ? 0 : 1;
-  // HIGH = gelap (0), LOW = terang (1)
-
-  // --- Buat JSON ---
-  StaticJsonDocument<256> doc;
-  doc["temperature"] = isnan(suhu) ? 0.0 : suhu;
-  doc["humidity"]    = isnan(hum)  ? 0.0 : hum;
-  doc["ammonia"]     = isnan(ammonia) ? 0.0 : ammonia;
-  doc["light_level"] = lightLevel;
-
-  char buffer[256];
-  serializeJson(doc, buffer);
-  return String(buffer);
-}
-
-// ================================================================
-// 9. HANDLE CONTROL COMMAND (MQTT CALLBACK)
-// ================================================================
-
-void callback(char* topic, byte* payload, unsigned int length) {
-  if (String(topic) != TOPIC_CONTROL) return;
-
-  StaticJsonDocument<200> doc;
-  DeserializationError error = deserializeJson(doc, payload, length);
-  if (error) {
-    Serial.println("Gagal parsing JSON Control");
-    return;
-  }
-
-  String component = doc["component"];
-
-  // Handle state: string "ON"/"OFF" atau boolean true/false
-  bool turnOn = false;
-  if (doc["state"].is<bool>()) {
-    turnOn = doc["state"].as<bool>();
-  } else {
-    String state = doc["state"];
-    turnOn = (state == "ON" || state == "true");
-  }
-
-  // Mapping component ke relay (Active LOW)
-  if (component == "lampu") {
-    modeLampuOtomatis = false;  // Disable mode otomatis
-    digitalWrite(RELAY_LAMP, turnOn ? LOW : HIGH);
-  }
-  else if (component == "pompa") {
-    digitalWrite(RELAY_POMPA_MINUM, turnOn ? LOW : HIGH);
-  }
-  else if (component == "kipas") {
-    digitalWrite(RELAY_POMPA_SIRAM, turnOn ? LOW : HIGH);
-  }
-  else if (component == "exhaust_fan") {
-    digitalWrite(RELAY_EXHAUST, turnOn ? LOW : HIGH);
-  }
-  // "pakan_otomatis" diabaikan (tidak ada hardware)
-
-  Serial.printf("Kontrol: %s = %s\n", component.c_str(), turnOn ? "ON" : "OFF");
-}
-
-// ================================================================
-// 10. MQTT RECONNECT
-// ================================================================
-
-void reconnectMQTT() {
-  if (!client.connected()) {
-    String clientId = "ESP32-" + getDeviceID();
-    Serial.print("Menghubungkan MQTT...");
-
-    if (client.connect(clientId.c_str(), MQTT_USER, MQTT_PASS)) {
-      Serial.println("Berhasil!");
-      client.subscribe(TOPIC_CONTROL.c_str());
-    } else {
-      Serial.printf("Gagal (rc=%d). Retry 2 detik...\n", client.state());
-      delay(2000);
-    }
-  }
-}
-
-// ================================================================
-// 11. BLE CALLBACKS
-// ================================================================
-
-class MyCallbacks : public BLECharacteristicCallbacks {
-  void onWrite(BLECharacteristic *pCharacteristic) {
-    String value = pCharacteristic->getValue();
-    if (value.length() > 0) {
-      Serial.println("Terima data BLE...");
-      StaticJsonDocument<200> doc;
-      DeserializationError error = deserializeJson(doc, value.c_str());
-
-      if (!error) {
-        String ssid = doc["ssid"];
-        String pass = doc["pass"];
-        preferences.begin("wifi-conf", false);
-        preferences.putString("ssid", ssid);
-        preferences.putString("pass", pass);
-        preferences.end();
-        Serial.println("WiFi tersimpan. Restart...");
-        delay(1000);
-        ESP.restart();
-      }
-    }
-  }
-};
-
-class MyServerCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* pServer) { deviceConnected = true; }
-  void onDisconnect(BLEServer* pServer) {
-    deviceConnected = false;
-    BLEDevice::startAdvertising();
-  }
-};
-
-// ================================================================
-// 12. SETUP
-// ================================================================
-
-void setup() {
-  Serial.begin(115200);
-  WiFi.mode(WIFI_STA);
-
-  // --- Pin Mode ---
-  pinMode(RESET_BTN, INPUT_PULLUP);
-  pinMode(LED_PIN, OUTPUT);
-  pinMode(LDR_PIN, INPUT);
-  pinMode(MQ135_PIN, INPUT);
-  pinMode(RELAY_LAMP, OUTPUT);
-  pinMode(RELAY_POMPA_MINUM, OUTPUT);
-  pinMode(RELAY_POMPA_SIRAM, OUTPUT);
-  pinMode(RELAY_EXHAUST, OUTPUT);
-
-  // --- Semua relay OFF saat boot (Active LOW = HIGH = OFF) ---
-  digitalWrite(RELAY_LAMP, HIGH);
-  digitalWrite(RELAY_POMPA_MINUM, HIGH);
-  digitalWrite(RELAY_POMPA_SIRAM, HIGH);
-  digitalWrite(RELAY_EXHAUST, HIGH);
-
-  // --- Inisialisasi sensor ---
-  dht.begin();
-
-  // --- Setup topic MQTT ---
-  setupTopics();
-
-  // --- Coba connect WiFi dari NVS ---
-  preferences.begin("wifi-conf", true);
-  String ssid = preferences.getString("ssid", "");
-  String pass = preferences.getString("pass", "");
-  preferences.end();
-
-  if (ssid != "") {
-    Serial.println("WiFi config ditemukan: " + ssid);
-    WiFi.begin(ssid.c_str(), pass.c_str());
-
-    int retry = 0;
-    while (WiFi.status() != WL_CONNECTED && retry < 20) {
-      delay(500);
-      Serial.print(".");
-      digitalWrite(LED_PIN, !digitalRead(LED_PIN));
-      retry++;
-    }
-    Serial.println();
-
-    if (WiFi.status() == WL_CONNECTED) {
-      wifiConnected = true;
-      digitalWrite(LED_PIN, HIGH);
-      Serial.println("WiFi Connected! IP: " + WiFi.localIP().toString());
-      client.setServer(MQTT_BROKER, MQTT_PORT);
-      client.setCallback(callback);
-    }
-  }
-
-  // --- Fallback: Mode BLE jika WiFi gagal ---
-  if (!wifiConnected) {
-    Serial.println("WiFi gagal. Masuk mode BLE...");
-    digitalWrite(LED_PIN, LOW);
-
-    String devName = String(DEVICE_NAME_PREFIX) + getDeviceID();
-    BLEDevice::init(devName.c_str());
-
-    BLEServer *pServer = BLEDevice::createServer();
-    pServer->setCallbacks(new MyServerCallbacks());
-
-    BLEService *pService = pServer->createService(SERVICE_UUID);
-    BLECharacteristic *pCharacteristic = pService->createCharacteristic(
-      CHARACTERISTIC_UUID,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
-    );
-    pCharacteristic->setCallbacks(new MyCallbacks());
-
-    pService->start();
-    BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(SERVICE_UUID);
-    pAdvertising->setScanResponse(true);
-    BLEDevice::startAdvertising();
-    Serial.println("BLE aktif. Nama: " + devName);
-  }
-}
-
-// ================================================================
-// 13. LOOP UTAMA (NON-BLOCKING)
-// ================================================================
-
-void loop() {
-  // --- Factory Reset (tahan tombol 3 detik) ---
-  if (digitalRead(RESET_BTN) == LOW) {
-    long start = millis();
-    while (digitalRead(RESET_BTN) == LOW) {
-      if (millis() - start > 3000) {
-        Serial.println("RESET PABRIK!");
-        preferences.begin("wifi-conf", false);
-        preferences.clear();
-        preferences.end();
-        ESP.restart();
-      }
-    }
-  }
-
-  // --- Mode WiFi + MQTT ---
-  if (wifiConnected) {
-    // Reconnect WiFi jika terputus
-    if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("WiFi terputus! Reconnecting...");
-      WiFi.reconnect();
-      delay(5000);
-      return;
-    }
-
-    // Reconnect MQTT jika terputus
-    if (!client.connected()) {
-      reconnectMQTT();
-    }
-    client.loop();  // WAJIB dipanggil terus agar MQTT tidak timeout
-
-    unsigned long now = millis();
-
-    // --- Otomatis Lampu via LDR (setiap 2 detik) ---
-    if (now - lastLdrCheck > INTERVAL_BACA_LDR) {
-      lastLdrCheck = now;
-      if (modeLampuOtomatis) {
-        // Gelap (HIGH) = lampu nyala (LOW), Terang (LOW) = lampu mati (HIGH)
-        digitalWrite(RELAY_LAMP, digitalRead(LDR_PIN) == HIGH ? LOW : HIGH);
-      }
-    }
-
-    // --- Publish Data Sensor (setiap 30 detik) ---
-    if (now - lastSensorPublish > INTERVAL_KIRIM_SENSOR) {
-      lastSensorPublish = now;
-
-      String payload = bacaSensor();
-
-      if (client.connected()) {
-        bool ok = client.publish(TOPIC_DATA.c_str(), payload.c_str());
-        if (ok) {
-          Serial.println("Terkirim: " + payload);
-        } else {
-          Serial.println("Gagal publish! Cek koneksi MQTT.");
-        }
-      }
-    }
-  }
-}
-```
+| Bagian | Lokasi di `pcb_baru.ino` | Isi |
+|--------|--------------------------|-----|
+| Konfigurasi pin | blok `#define` di atas | GPIO sensor, relay, tombol reset |
+| Polaritas relay | `RELAY_ON` / `RELAY_OFF` | Active HIGH untuk board ini |
+| Broker MQTT | `MQTT_BROKER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS` | Kredensial hardcoded |
+| Timing | `INTERVAL_BACA_LDR`, `INTERVAL_KIRIM_SENSOR` | 2 detik dan 30 detik |
+| BLE | `SERVICE_UUID`, `CHARACTERISTIC_UUID`, `MyCallbacks::onWrite` | Provisioning WiFi |
+| Kontrol relay | `callback()` | Hanya `lampu` dan `pompa` |
+| Lampu otomatis | `controlAutoLamp()` | Cek LDR tiap 2 detik |
+| Factory reset | `handleFactoryReset()` | Tahan GPIO 0 lebih dari 3 detik |
 
 ### Catatan Penting tentang Kode
 
-1. **Switch DHT22/DHT11:** Ubah baris `#define DHT_TYPE DHT22` menjadi `#define DHT_TYPE DHT11` jika mengganti sensor. Tidak perlu ubah kode lain.
-
-2. **Semua relay Active LOW:** `LOW` = nyala, `HIGH` = mati. Saat boot, semua relay di-set `HIGH` (mati) untuk keamanan.
-
-3. **Non-blocking:** Tidak ada `delay()` di loop utama (kecuali saat reconnect WiFi/MQTT yang memang perlu menunggu). Semua timing menggunakan `millis()`.
-
-4. **BLE dan WiFi tidak bisa aktif bersamaan** di kode ini. BLE hanya aktif jika WiFi gagal connect saat boot.
-
-5. **Lampu otomatis** bisa di-override dari Flutter app. Setelah menerima control command `"lampu"`, mode otomatis dinonaktifkan sampai ESP32 di-restart.
-
-6. **`pakan_otomatis`** diabaikan di callback karena tidak ada hardware servo/load cell.
+1. **DHT22/DHT11:** ganti `#define DHT_TYPE DHT22` menjadi `DHT11` bila memakai DHT11.
+2. **Relay Active HIGH:** `HIGH` = nyala, `LOW` = mati. Saat boot kedua relay di-set `LOW`.
+3. **Non-blocking:** loop memakai `millis()`; `delay()` hanya saat reconnect.
+4. **BLE dan WiFi tidak aktif bersamaan:** BLE hanya aktif jika WiFi gagal connect saat boot.
+5. **Lampu otomatis** nonaktif permanen setelah control `lampu` diterima, sampai restart.
+6. **`kipas`, `exhaust_fan`, `pakan_otomatis`** diabaikan (hardware tidak ada).
+7. **QoS publish = 0** (default `PubSubClient`), bukan QoS 1.
 
 ---
 
@@ -1291,7 +913,7 @@ brew install mosquitto
 
 ```bash
 mosquitto_pub \
-  -h 43.153.201.137 \
+  -h 43.156.78.33 \
   -p 1883 \
   -u "device_user" \
   -P "pkl_pcb_iot_bagus_2026" \
@@ -1303,7 +925,7 @@ mosquitto_pub \
 
 ```bash
 mosquitto_pub \
-  -h 43.153.201.137 \
+  -h 43.156.78.33 \
   -p 1883 \
   -u "device_user" \
   -P "pkl_pcb_iot_bagus_2026" \
@@ -1316,7 +938,7 @@ mosquitto_pub \
 ```bash
 # Monitor SEMUA topic devices (sensor data + control)
 mosquitto_sub \
-  -h 43.153.201.137 \
+  -h 43.156.78.33 \
   -p 1883 \
   -u "device_user" \
   -P "pkl_pcb_iot_bagus_2026" \
@@ -1325,7 +947,7 @@ mosquitto_sub \
 
 # Monitor hanya sensor data dari device tertentu
 mosquitto_sub \
-  -h 43.153.201.137 \
+  -h 43.156.78.33 \
   -p 1883 \
   -u "device_user" \
   -P "pkl_pcb_iot_bagus_2026" \
@@ -1408,11 +1030,14 @@ curl -X POST "{{BASE_URL}}/api/devices/{device_id}/control" \
   -H "Content-Type: application/json" \
   -d '{"component": "lampu", "state": true}'
 
-# Nyalakan exhaust fan
+# Nyalakan pompa
 curl -X POST "{{BASE_URL}}/api/devices/{device_id}/control" \
   -H "Authorization: Bearer <JWT_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"component": "exhaust_fan", "state": true}'
+  -d '{"component": "pompa", "state": true}'
+
+# Catatan: komponen kipas / exhaust_fan / pakan_otomatis akan diterima API,
+# tetapi diabaikan firmware LITE karena hardware-nya tidak ada.
 ```
 
 ### 11.6 Checklist Validasi End-to-End
@@ -1421,17 +1046,17 @@ Gunakan checklist ini untuk memastikan integrasi hardware-backend berjalan sempu
 
 | # | Test Case | Cara Verifikasi | Status |
 |:-:|-----------|-----------------|:------:|
-| 1 | ESP32 connect WiFi | Serial Monitor: `"WiFi Connected!"` | [ ] |
-| 2 | ESP32 connect MQTT | Serial Monitor: `"Berhasil!"` | [ ] |
-| 3 | Data sensor terkirim | Serial Monitor: `"Terkirim: {...}"` | [ ] |
+| 1 | ESP32 connect WiFi | Serial Monitor: `"✅ WiFi OK!"` | [ ] |
+| 2 | ESP32 connect MQTT | Serial Monitor: `"🔄 Konek MQTT... OK!"` | [ ] |
+| 3 | Data sensor terkirim | Serial Monitor: `"📤 Data: {...}"` | [ ] |
 | 4 | Backend terima data | Docker log: `"Data masuk & Heartbeat updated"` | [ ] |
 | 5 | Device status online | API: `GET /devices/{id}/status` → `is_online: true` | [ ] |
 | 6 | Sensor logs tersimpan | API: `GET /devices/{id}/logs` → data muncul | [ ] |
 | 7 | Control lampu ON | API: `POST /control` → relay lampu nyala | [ ] |
 | 8 | Control lampu OFF | API: `POST /control` → relay lampu mati | [ ] |
 | 9 | Control pompa ON/OFF | API: `POST /control` → relay pompa toggle | [ ] |
-| 10 | Control kipas ON/OFF | API: `POST /control` → relay kipas toggle | [ ] |
-| 11 | Control exhaust ON/OFF | API: `POST /control` → relay exhaust toggle | [ ] |
+| 10 | Control kipas ON/OFF | N/A — firmware LITE tidak punya relay kipas | [ ] |
+| 11 | Control exhaust ON/OFF | N/A — firmware LITE tidak punya relay exhaust | [ ] |
 | 12 | Lampu otomatis (gelap) | Tutup LDR → lampu nyala otomatis | [ ] |
 | 13 | Lampu otomatis (terang) | Buka LDR → lampu mati otomatis | [ ] |
 | 14 | Override lampu manual | Kirim control `"lampu"` → mode otomatis off | [ ] |
@@ -1448,14 +1073,14 @@ Gunakan checklist ini untuk memastikan integrasi hardware-backend berjalan sempu
 
 ### 12.1 Auto-Trigger Exhaust Fan
 
-Saat ini exhaust fan hanya bisa dikontrol manual dari Flutter app. Rekomendasi: tambahkan logika otomatis di ESP32:
+Firmware LITE belum punya relay exhaust (hanya lampu & pompa). Jika nanti hardware exhaust ditambahkan, rekomendasinya:
 
 ```cpp
 // Di dalam loop, setelah baca sensor:
 if (ammonia > 20.0 || suhu > 35.0) {
-  digitalWrite(RELAY_EXHAUST, LOW);   // Nyalakan exhaust
+  digitalWrite(RELAY_EXHAUST, RELAY_ON);   // Nyalakan exhaust
 } else {
-  digitalWrite(RELAY_EXHAUST, HIGH);  // Matikan exhaust
+  digitalWrite(RELAY_EXHAUST, RELAY_OFF);  // Matikan exhaust
 }
 ```
 
@@ -1556,10 +1181,10 @@ Subscribe: devices/{MAC_TANPA_COLON}/control
 ### Pin GPIO
 
 ```
-GPIO  0 = Reset Button     GPIO 17 = Relay 1 (Lampu)
-GPIO  2 = LED Status       GPIO  5 = Relay 2 (Pompa Minum)
-GPIO  4 = DHT22/DHT11      GPIO 18 = Relay 3 (Pompa Siram)
-GPIO 16 = LDR              GPIO 19 = Relay 4 (Exhaust Fan)
+GPIO  0 = Reset Button     GPIO 17 = Relay 1 (Lampu, active HIGH)
+GPIO  2 = LED Status       GPIO  5 = Relay 2 (Pompa Minum, active HIGH)
+GPIO  4 = DHT22/DHT11
+GPIO 16 = LDR
 GPIO 34 = MQ-135 (ADC)
 ```
 
