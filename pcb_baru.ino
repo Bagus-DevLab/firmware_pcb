@@ -28,7 +28,7 @@
 DHT dht(DHT_PIN, DHT_TYPE);
 float R0 = 5.27;
 
-const char* MQTT_BROKER = "43.153.201.137";
+const char* MQTT_BROKER = "43.156.78.33";
 const int   MQTT_PORT   = 1883;
 const char* MQTT_USER   = "device_user";
 const char* MQTT_PASS   = "pkl_pcb_iot_bagus_2026";
@@ -173,7 +173,7 @@ class MyCallbacks : public BLECharacteristicCallbacks {
         preferences.putString("pass", doc["pass"].as<String>());
         preferences.end();
         Serial.println("✅ WiFi disave. Restart...");
-        delay(1000); ESP.restart();`
+        delay(1000); ESP.restart();
       }
     }
   }
